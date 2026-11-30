@@ -11,7 +11,7 @@
     var lab=document.createElement('label')
     lab.style.cssText='display:flex;align-items:center;gap:8px;margin:6px 0 10px;font-size:14px;color:var(--muted);cursor:pointer;user-select:none'
     var cb=document.createElement('input'); cb.type='checkbox'
-    cb.style.cssText='width:20px;height:20px;margin:0;flex:0 0 auto'
+    cb.style.cssText='width:20px;height:20px;margin:0;padding:0;flex:0 0 auto'
     cb.onchange=function(){inp.type=cb.checked?'text':'password'}
     lab.appendChild(cb); lab.appendChild(document.createTextNode('Show password'))
     inp.insertAdjacentElement('afterend',lab)
