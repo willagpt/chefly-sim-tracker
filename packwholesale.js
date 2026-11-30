@@ -121,6 +121,32 @@ function _pwForm(d){
 }
 function _pwTotalsText(t){return t.meals?`<b style="color:var(--txt)">${t.meals.toLocaleString()}</b> wholesale meals across <b style="color:var(--txt)">${t.dishes}</b> dish${t.dishes===1?'':'es'} — packed unsleeved`:'Nothing entered yet.'}
 
+/* In-app confirmation, styled like the rest of the tracker (the browser's own popup
+   ignores the theme). Resolves true on confirm, false on cancel / Esc / backdrop. */
+function _pwConfirm(o){
+  return new Promise(res=>{
+    const old=document.getElementById('pwConfirmModal'); if(old)old.remove()
+    const m=document.createElement('div'); m.id='pwConfirmModal'
+    m.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:1100;overflow-y:auto;padding:60px 12px 20px'
+    const rows=(o.rows||[]).map(r=>`<div style="display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--line);font-size:14px"><span class="muted">${esc(r[0])}</span><b style="text-align:right">${esc(r[1])}</b></div>`).join('')
+    m.innerHTML=`<div class="card" style="max-width:440px;margin:0 auto">
+      <h2 style="margin:0 0 4px">${esc(o.title)}</h2>
+      ${o.big?`<div style="text-align:center;margin:12px 0 6px"><div style="font-size:34px;font-weight:900;line-height:1;color:${o.danger?'#fca5a5':'#7dd3fc'}">${esc(o.big)}</div><div class="muted" style="font-size:12px;margin-top:4px">${esc(o.bigLabel||'')}</div></div>`:''}
+      ${rows}
+      ${o.note?`<p class="muted" style="font-size:13px;margin:10px 0 0">${esc(o.note)}</p>`:''}
+      <div style="display:flex;gap:10px;margin-top:14px">
+        <button class="ghost" id="pwCfNo" style="flex:1">Cancel</button>
+        <button class="${o.danger?'red':'green'}" id="pwCfYes" style="flex:1">${esc(o.ok||'Confirm')}</button>
+      </div></div>`
+    const done=v=>{document.removeEventListener('keydown',onKey);m.remove();res(v)}
+    const onKey=e=>{if(e.key==='Escape')done(false)}
+    document.addEventListener('keydown',onKey)
+    m.onclick=e=>{if(e.target===m)done(false)}
+    document.body.appendChild(m)
+    document.getElementById('pwCfNo').onclick=()=>done(false)
+    const y=document.getElementById('pwCfYes'); y.onclick=()=>done(true); if(y.focus)y.focus()
+  })
+}
 window.pwSetQty=function(el){
   const sku=el.getAttribute('data-sku'), n=Math.floor(Number(el.value))
   if(el.value===''||!(n>0)) delete pwDraft.qty[sku]; else pwDraft.qty[sku]=n
@@ -158,7 +184,11 @@ window.pwSave=async function(){
   const lines=Object.keys(pwDraft.qty).map(k=>({sku:k,qty:Math.floor(Number(pwDraft.qty[k]))})).filter(l=>l.qty>0)
   if(!lines.length){msg(mel,'Type a quantity against at least one dish.',false);return}
   const meals=lines.reduce((s,l)=>s+l.qty,0)
-  if(!confirm('Add this wholesale order?\n\n'+client+((pwDraft.venue||'').trim()?' — '+pwDraft.venue.trim():'')+'\nPack list: '+_pwDateLabel(d).toUpperCase()+'\n'+lines.length+' dish'+(lines.length===1?'':'es')+', '+meals+' meals — UNSLEEVED\n\nIt is added on top of the website orders, and the kitchen and pack numbers go up by '+meals+'.'))return
+  const venue=(pwDraft.venue||'').trim()
+  if(!await _pwConfirm({title:'Add this wholesale order?',big:'+'+meals.toLocaleString(),bigLabel:'MEALS · PACKED UNSLEEVED',
+    rows:[['Client',client]].concat(venue?[['Venue',venue]]:[]).concat([['Pack list',_pwDateLabel(d)],['Dishes',String(lines.length)]]),
+    note:'Added on top of the website orders. The kitchen and pack numbers go up by '+meals.toLocaleString()+'.',ok:'Add to plan'}))return
+  if(pwBusy)return
   pwBusy=true; const b=$('pwSaveBtn'); if(b)b.disabled=true
   const {error}=await sb.rpc('sim_pack_wholesale_add',{p_date:d,p_client:client,p_venue:pwDraft.venue||null,p_reference:pwDraft.reference||null,p_lines:lines,p_note:pwDraft.note||null})
   pwBusy=false
@@ -173,8 +203,9 @@ window.pwCancel=async function(orderId,lineId){
   const g=pwOrders.filter(o=>o.order_id===orderId&&(!lineId||o.id===lineId))
   if(!g.length)return
   const meals=g.reduce((s,o)=>s+(Number(o.qty)||0),0)
-  const what=lineId?('"'+g[0].dish_name+'" ('+meals+' meals)'):('the whole order for '+g[0].client+(g[0].venue?' — '+g[0].venue:'')+' ('+meals+' meals)')
-  if(!confirm('Remove '+what+' from this day\'s plan?\n\nThe kitchen and pack numbers go down by '+meals+'. Dishes already started or packed cannot be reduced.'))return
+  if(!await _pwConfirm({title:lineId?'Remove this dish from the order?':'Remove this wholesale order?',big:'−'+meals.toLocaleString(),bigLabel:'MEALS OFF THE PLAN',danger:true,
+    rows:[['Client',g[0].client]].concat(g[0].venue?[['Venue',g[0].venue]]:[]).concat(lineId?[['Dish',g[0].dish_name]]:[['Dishes',String(g.length)]]),
+    note:'The kitchen and pack numbers go down by '+meals.toLocaleString()+'. Dishes already started or packed cannot be reduced.',ok:'Remove'}))return
   const {error}=await sb.rpc('sim_pack_wholesale_cancel',{p_order_id:orderId,p_line_id:lineId||null})
   if(error){alert(error.message);return}
   pwMenu=null
