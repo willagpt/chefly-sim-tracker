@@ -15,6 +15,7 @@
 let pwOrders=[], pwReady=false, pwOpen=false, pwBusy=false
 let pwMenu=null, pwMenuDate=null, pwNames={clients:[],venues:[]}
 let pwDraft={client:'',venue:'',reference:'',note:'',filter:'',qty:{}}
+let pwSort='name'   // dish list order in the form: 'name' (A-Z) or 'sku' (numeric)
 
 window.pwLoad=async function(d){
   try{
@@ -94,9 +95,11 @@ function _pwForm(d){
     return h
   }
   h+=`<input id="pwFilter" placeholder="Find a dish or SKU…" value="${esc(pwDraft.filter)}" oninput="pwFilterRows(this.value)" style="margin-top:10px;width:100%" />
-    <div style="display:flex;justify-content:space-between;gap:8px;margin-top:8px;font-size:11px;color:var(--muted)"><span style="flex:1">LIVE MENU — type the wholesale quantity against each dish ordered</span><span style="min-width:70px;text-align:right">WEBSITE</span><span style="min-width:84px;text-align:right">WHOLESALE</span></div>
+    <div style="display:flex;justify-content:space-between;gap:8px;margin-top:8px;font-size:11px;color:var(--muted)"><span style="flex:1">LIVE MENU — type the wholesale quantity against each dish ordered · sort: <a class="link" style="font-size:11px;${pwSort==='sku'?'font-weight:800;text-decoration:underline':''}" onclick="pwSetSort('sku')">SKU</a> · <a class="link" style="font-size:11px;${pwSort==='name'?'font-weight:800;text-decoration:underline':''}" onclick="pwSetSort('name')">Name</a></span><span style="min-width:70px;text-align:right">WEBSITE</span><span style="min-width:84px;text-align:right">WHOLESALE</span></div>
     <div id="pwRows" style="max-height:340px;overflow-y:auto;border-top:1px solid var(--line)">`
-  menu.forEach(m=>{
+  const _skuN=x=>{const n=Number(x.sku);return isNaN(n)?Infinity:n}
+  const sorted=[...menu].sort((a,b)=>pwSort==='sku'?((_skuN(a)-_skuN(b))||String(a.sku).localeCompare(String(b.sku))):String(a.dish_name||'').localeCompare(String(b.dish_name||'')))
+  sorted.forEach(m=>{
     const hay=(String(m.sku)+' '+String(m.dish_name||'')).toLowerCase()
     const hide=f&&hay.indexOf(f)<0
     const v=pwDraft.qty[m.sku]!=null?pwDraft.qty[m.sku]:''
@@ -123,6 +126,7 @@ window.pwSetQty=function(el){
   if(el.value===''||!(n>0)) delete pwDraft.qty[sku]; else pwDraft.qty[sku]=n
   const t=$('pwTotals'); if(t)t.innerHTML=_pwTotalsText(_pwDraftTotals())
 }
+window.pwSetSort=function(k){pwSort=(k==='sku')?'sku':'name';renderPacking()}
 window.pwFilterRows=function(v){
   pwDraft.filter=v
   const f=(v||'').trim().toLowerCase()
