@@ -104,7 +104,7 @@ async function refresh(){
   }).join('') : '<div class="empty">No dishes finished yet today.</div>'
 
   const nx=data.next
-  $('next').innerHTML = nx? `<div class="row"><div><div class="name"><span class="sku">${nx.sku||'–'}</span>${esc(nx.dish_name)}</div><div class="sub">${nx.planned_qty??'–'} to pack</div></div></div>` : (data.current?'<div class="empty">Last dish in progress.</div>':'<div class="empty">All dishes done 🎉</div>')
+  $('next').innerHTML = nx? `<div class="row"><div><div class="name"><span class="sku">${nx.sku||'–'}</span>${esc(nx.dish_name)}</div><div class="sub">${nx.planned_qty??'–'} to pack${nx.wholesale_qty?' · '+Math.max(0,nx.planned_qty-nx.wholesale_qty)+' sleeved + '+nx.wholesale_qty+' unsleeved (wholesale)':''}</div></div></div>` : (data.current?'<div class="empty">Last dish in progress.</div>':'<div class="empty">All dishes done 🎉</div>')
 
   const all=data.breaks_today||[]
   const onNow=all.filter(b=>!b.ended_at)
@@ -126,7 +126,7 @@ function renderHero(){
   const h=$('hero'), c=snap&&snap.current
   if(!c){ h.classList.add('idle'); $('heroEy').textContent='No dish running'; $('heroNm').textContent= (snap&&snap.stats&&snap.stats.dishes_total&&snap.stats.dishes_done>=snap.stats.dishes_total)?'All dishes done 🎉':'Waiting to start…'; $('heroTmr').textContent='00:00'; $('heroPace').innerHTML='&nbsp;'; return }
   h.classList.remove('idle')
-  $('heroEy').innerHTML='<span class="live"></span> NOW PACKING'+(c.line_count?' · '+c.line_count+' on line':'')
+  $('heroEy').innerHTML='<span class="live"></span> NOW PACKING'+(c.line_count?' · '+c.line_count+' on line':'')+(c.wholesale_qty?' · '+Math.max(0,(c.planned_qty||0)-c.wholesale_qty)+' SLEEVED + '+c.wholesale_qty+' UNSLEEVED':'')
   $('heroNm').innerHTML='<span class="sku">'+(c.sku||'–')+'</span>'+esc(c.dish_name)
 }
 function tickHero(){

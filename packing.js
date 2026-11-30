@@ -11,6 +11,13 @@ let packNextStaged=null // next future staged dish list {date,dishes,meals} for 
 let packPrep=false      // true when viewing a FUTURE day (prep mode: order + print, no packing)
 let packShowPlan=false  // dish list toggle: live/packed view vs planned order
 let packRecon=null      // sim_pack_reconcile() result — does this plan match the website?
+/* Wholesale split. planned_qty is the TOTAL to pack; wholesale_qty is the part of it that
+   is wholesale and goes out UNSLEEVED (trays/boxes). Sleeved = planned - wholesale.
+   Orders are added in packwholesale.js; these helpers only describe the split. */
+function packWs(r){return Math.max(0,Number(r&&r.wholesale_qty)||0)}
+function packWsTotal(){return packRuns.reduce((s,r)=>s+packWs(r),0)}
+function packSplitTxt(r){const w=packWs(r); if(!w)return ''; const t=Number(r.planned_qty)||0; return Math.max(0,t-w)+' sleeved + '+w+' unsleeved'}
+function packSplitHtml(r,size){const x=packSplitTxt(r); return x?`<div style="font-size:${size||12}px;color:#7dd3fc;font-weight:700;margin-top:2px">\u{1F4E6} ${x} (wholesale)</div>`:''}
 const PACK_CO_TARGET=3   // minutes — SKU change target
 const PACK_CCP_LIMIT=5   // °C — chilled food critical limit for CCP temperature checks
 
@@ -137,6 +144,7 @@ window.loadPacking=async function(){
   {const nr=(nsQ&&nsQ.data)||[]
    if(nr.length){const d0=nr[0].import_date; const same=nr.filter(r=>r.import_date===d0)
      packNextStaged={date:d0,dishes:same.length,meals:same.reduce((a,r)=>a+(Number(r.qty)||0),0)}}}
+  if(typeof pwLoad==='function') await pwLoad(qd)
   renderPacking()
   packSubscribe()
   if(packTimer)clearInterval(packTimer); packTimer=setInterval(packTick,1000)
@@ -191,7 +199,7 @@ function packReconBanner(){
     // moment differently. James, 31 Aug: they must read the same.
     const lockedAt=r.locked_at?new Date(r.locked_at).toLocaleString('en-GB',{weekday:'short',hour:'2-digit',minute:'2-digit',timeZone:'UTC'}):'—'
     return `<div style="margin-top:10px;padding:8px 12px;border-radius:10px;background:rgba(148,163,184,.12);border:1px solid rgba(148,163,184,.35);font-size:13px">
-      <b style="color:#cbd5e1">🔒 Plan locked ${esc(lockedAt)}</b> <span class="muted">— ${Number(r.plan_total_meals).toLocaleString()} meals. Pack to this list; orders placed or cancelled after the lock are handled by the office.</span></div>`
+      <b style="color:#cbd5e1">🔒 Plan locked ${esc(lockedAt)}</b> <span class="muted">— ${(packRuns.length?packRuns.reduce((s,x)=>s+(Number(x.planned_qty)||0),0):Number(r.plan_total_meals)).toLocaleString()} meals${packWsTotal()?' (incl. '+packWsTotal().toLocaleString()+' wholesale added by the office)':''}. Pack to this list; orders placed or cancelled after the lock are handled by the office.</span></div>`
   }
   const when=r.orders_synced_at?new Date(r.orders_synced_at).toLocaleString('en-GB',{weekday:'short',hour:'2-digit',minute:'2-digit'}):'—'
   if(r.ok){
@@ -233,6 +241,7 @@ function renderPacking(){
       <div class="stat"><div class="n">${packedMeals}</div><div class="l">Packed</div></div>
       <div class="stat"><div class="n">${plannedMeals}</div><div class="l">Planned</div></div>
     </div>
+    ${packWsTotal()?`<div style="margin-top:10px;padding:8px 12px;border-radius:10px;background:rgba(56,189,248,.10);border:1px solid rgba(56,189,248,.35);font-size:13px"><b style="color:#7dd3fc">\u{1F4E6} Finish split</b> <span class="muted">— of ${plannedMeals.toLocaleString()} planned:</span> <b>${(plannedMeals-packWsTotal()).toLocaleString()}</b> sleeved (website) · <b>${packWsTotal().toLocaleString()}</b> unsleeved (wholesale, trays/boxes)</div>`:''}
     ${packReconBanner()}
     <p class="muted" style="margin-top:8px">Changeovers: ${avgCo!=null?avgCo.toFixed(1)+'m avg':'–'} · <span class="${overCount?'vs-bad':'vs-good'}">${overCount} over ${PACK_CO_TARGET}-min</span>${skipped?' · '+skipped+' skipped':''}</p>
     <p class="muted" style="margin-top:2px">Target: <b style="color:var(--txt)">${packTarget}/hr</b> <a class="link" onclick="packSetTarget()">adjust</a></p>
@@ -240,8 +249,10 @@ function renderPacking(){
     ${packHistoryPicker()}
   </div>`
 
+  if(typeof pwCard==='function') html+=pwCard()
   html+=`<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><h2 style="margin:0">Dish list</h2><span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">`
   html+=`<button class="ghost sm" onclick="packGuides()">🖨 Packing guides (PDF)</button>`
+  if(packRuns.length) html+=`<button class="ghost sm" onclick="packPrepSheetPDF()">🧺 Line prep sheet (PDF)</button>`
   if(packRuns.length) html+=`<button class="ghost sm" onclick="packTogglePlan()">${packShowPlan?'Live view':'Plan order'}</button><button class="ghost sm" onclick="packPlanReport()">Print plan (PDF)</button>`
   if(packRuns.length&&(!viewing||packPrep)&&!packShowPlan) html+=`<button class="ghost sm" onclick="packSaveDefault()">Save order</button>`
   html+=`</span></div>`
@@ -360,6 +371,7 @@ function packActionPanel(packing,next){
       <div style="font-size:19px;font-weight:800;margin:2px 0">${esc(packing.dish_name)}</div>
       <div class="timer" id="packCurElapsed">00:00:00</div>
       <div class="muted" style="font-size:12px">Target ${packTarget}/hr${tmin?' · '+tmin.toFixed(1)+' min for '+packing.planned_qty:''}</div>
+      ${packSplitHtml(packing,15)}
       ${packing.start_temp_c!=null?`<div class="muted" style="font-size:12px;margin-top:2px">🌡 CCP start ${packTempChip(packing.start_temp_c)}${packing.start_temp_component?' ('+esc(packing.start_temp_component)+')':''} · temp check required again at STOP</div>`:''}
       <div id="packPaceInfo" style="font-weight:800;font-size:15px;margin:6px 0 2px">&nbsp;</div>
       <div style="max-width:240px;margin:4px auto 0"><input id="qty_${packing.id}" type="number" inputmode="numeric" placeholder="qty packed" value="${packing.planned_qty??''}" style="text-align:center" /></div>
@@ -375,6 +387,7 @@ function packActionPanel(packing,next){
       <div style="font-size:12px;color:var(--muted);letter-spacing:.5px">NEXT UP · SKU ${next.sku||'–'}</div>
       <div style="font-size:19px;font-weight:800;margin:2px 0">${esc(next.dish_name)}</div>
       <div class="muted" style="margin-bottom:2px"><b style="font-size:22px;color:var(--txt)">${next.planned_qty??'–'}</b> to pack · 🧩 <b style="color:var(--txt)">${packCompCount(next.sku)!=null?packCompCount(next.sku):'–'}</b> components <a class="link" style="font-size:13px" onclick="packSetComponents('${next.sku}')">edit</a></div>
+      ${packSplitHtml(next,15)}
       ${packReadyBadge(next.sku)?'<div style="margin:2px 0">'+packReadyBadge(next.sku)+'</div>':''}${packMissingLine(next.sku)}
       ${coBlock}
       <button class="green" onclick="packStartDish('${next.id}')">▶ START</button>
@@ -411,6 +424,7 @@ function packRunRow(r){
   return `<div class="task-item" data-runid="${r.id}" data-pending="${r.status==='pending'?'1':'0'}" style="flex-direction:column;align-items:stretch;gap:6px">
     <div style="display:flex;align-items:center;gap:10px">${handle}${skuBlock}<b style="flex:1;min-width:0;font-size:15px">${esc(r.dish_name)}</b>${planBlock}</div>
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span style="font-size:13px">${pill}${r.status==='pending'?packReadyBadge(r.sku):''}${co}${compChip}</span><span style="flex-shrink:0;display:flex;gap:12px;align-items:center">${photoLink}${noteLink}${act}</span></div>
+    ${packSplitHtml(r)}
     ${notesLine}
     ${photoStrip}
   </div>`
@@ -421,7 +435,7 @@ function packedRunRow(r,actualPos,plannedPos){
   const status=r.status==='packing'?'<span class="pill live">● packing</span>':'<span class="pill done">done</span>'
   const rt=packRate(r); const rtTxt=rt!=null?` · <span class="${rt>=packTarget?'vs-good':'vs-bad'}">${Math.round(rt)}/hr</span>`:''
   const coTxt=r.changeover_mins!=null?` · CO ${r.changeover_mins.toFixed(1)}m`:(actualPos===1?' · start of day':' · CO —')
-  const detail=[r.total_minutes!=null?r.total_minutes+' min':'', r.line_count?r.line_count+'p':'', r.qty_packed!=null?r.qty_packed+' packed':''].filter(Boolean).join(' · ')
+  const detail=[r.total_minutes!=null?r.total_minutes+' min':'', r.line_count?r.line_count+'p':'', r.qty_packed!=null?r.qty_packed+' packed':'', packWs(r)?packWs(r)+' unsleeved (wholesale)':''].filter(Boolean).join(' · ')
   const _sc=r.start_time?fmtTime(r.start_time):null
   const _fc=r.finish_time?fmtTime(r.finish_time):null
   const clockLine=(_sc||_fc)?`<div class="muted" style="font-size:12px;margin-top:2px">🕒 ${_sc||'—'} → ${_fc||'running…'}${detail?' · '+detail:''}</div>`:(detail?`<div class="muted" style="font-size:12px;margin-top:2px">${detail}</div>`:'')
@@ -640,9 +654,9 @@ window.packImportDishes=async function(){
   if(packRuns.length && !confirm('Re-load the dish list? This clears the current timings for today.'))return
   const {data:ord}=await sb.from('sim_pack_dish_order').select('*')
   const orderBy={}; (ord||[]).forEach(o=>{orderBy[o.sku]=o.sort_order})
-  const rows=imp.map(d2=>({sku:d2.sku,dish_name:d2.dish_name,planned_qty:d2.qty,_o:(orderBy[d2.sku]!=null?orderBy[d2.sku]:1000+d2.sort_order)})).sort((a,b)=>a._o-b._o)
+  const rows=imp.map(d2=>({sku:d2.sku,dish_name:d2.dish_name,planned_qty:d2.qty,wholesale_qty:Number(d2.wholesale_qty)||0,_o:(orderBy[d2.sku]!=null?orderBy[d2.sku]:1000+d2.sort_order)})).sort((a,b)=>a._o-b._o)
   await sb.from('sim_pack_runs').delete().eq('shift_id',packShift.id)
-  const ins=rows.map((d2,i)=>({shift_id:packShift.id,dish_name:d2.dish_name,sku:d2.sku,planned_qty:d2.planned_qty,sort_order:i,planned_seq:i,status:'pending'}))
+  const ins=rows.map((d2,i)=>{const o={shift_id:packShift.id,dish_name:d2.dish_name,sku:d2.sku,planned_qty:d2.planned_qty,sort_order:i,planned_seq:i,status:'pending'}; if(d2.wholesale_qty)o.wholesale_qty=d2.wholesale_qty; return o})
   const {error}=await sb.from('sim_pack_runs').insert(ins)
   if(error){alert(error.message);return}
   await loadPacking()
@@ -854,7 +868,7 @@ window.packEodReport=async function(){
   t(M+14,y+34,S.packedMeals.toLocaleString(),28,'bold',INK)
   const bw=doc.getTextWidth(S.packedMeals.toLocaleString())
   t(M+14+bw+6,y+34,'/ '+S.plannedMeals.toLocaleString()+'  ('+pct+'%)',12,'normal',GREY)
-  t(M+14,y+48,'MEALS PACKED VS PLANNED',6.8,'bold',GREY)
+  t(M+14,y+48,'MEALS PACKED VS PLANNED'+(packWsTotal()?'  ·  PLAN = '+(S.plannedMeals-packWsTotal()).toLocaleString()+' SLEEVED + '+packWsTotal().toLocaleString()+' UNSLEEVED (WHOLESALE)':''),6.8,'bold',GREY)
   const ks=[[S.done.length+' / '+packRuns.length,'DISHES',S.skipped.length+' skipped · '+S.skippedMeals+' meals'],
     [(S.avgRate!=null?Math.round(S.avgRate):'–')+' / '+packTarget,'PACK RATE MEALS/HR',S.hit+' of '+S.clean.length+' dishes hit target'],
     [(S.throughput!=null?Math.round(S.throughput):'–')+'/hr','DAY THROUGHPUT','incl. changeovers + gaps'],
@@ -929,7 +943,7 @@ window.packEodReport=async function(){
   const body=S.rows.map((r,i)=>{
     const mvd=S.plannedRank[r.id]!=null&&S.plannedRank[r.id]!==(i+1)?('  (plan #'+S.plannedRank[r.id]+')'):''
     const note=[r.out_of_sequence_reason?('moved: '+r.out_of_sequence_reason):null,r.notes].filter(Boolean).join(' — ')
-    return [i+1,_eodClock(r.start_time),r.sku||'–',r.dish_name+mvd,
+    return [i+1,_eodClock(r.start_time),r.sku||'–',r.dish_name+mvd+(packWs(r)?'  ['+packWs(r)+' unsleeved]':''),
       r.qty_packed!=null?r.qty_packed:(r.planned_qty!=null?r.planned_qty:'–'),
       r.total_minutes!=null?Number(r.total_minutes).toFixed(1):'–',
       r.changeover_mins!=null?Number(r.changeover_mins).toFixed(1):(i===0?'—':'–'),
@@ -988,7 +1002,7 @@ window.packViewHistory=async function(d){
   await loadPacking()
 }
 function packHistRow(r){
-  return `<div class="task-item" style="align-items:center;gap:10px"><div style="flex:0 0 auto;text-align:center;min-width:34px"><div style="font-size:10px;color:var(--muted)">SKU</div><div style="font-size:16px;font-weight:900;color:var(--accent);line-height:1">${r.sku||'–'}</div></div><b style="flex:1;min-width:0;font-size:14px">${esc(r.dish_name)}</b><span class="muted" style="font-size:12px">${r.planned_qty??'–'} planned</span>${r.notes?`<span style="color:#fcd34d;font-size:12px">📝 ${esc(r.notes)}</span>`:''}</div>`
+  return `<div class="task-item" style="align-items:center;gap:10px"><div style="flex:0 0 auto;text-align:center;min-width:34px"><div style="font-size:10px;color:var(--muted)">SKU</div><div style="font-size:16px;font-weight:900;color:var(--accent);line-height:1">${r.sku||'–'}</div></div><b style="flex:1;min-width:0;font-size:14px">${esc(r.dish_name)}</b><span class="muted" style="font-size:12px">${r.planned_qty??'–'} planned${packWs(r)?' · '+packWs(r)+' unsleeved':''}</span>${r.notes?`<span style="color:#fcd34d;font-size:12px">📝 ${esc(r.notes)}</span>`:''}</div>`
 }
 
 /* ---------- PLAN ORDER (view + printable PDF) ----------
@@ -1006,7 +1020,7 @@ function packPlanList(){
     if(r.status==='done')st=`<span class="pill done">done${packedPos[r.id]?' · packed #'+packedPos[r.id]:''}</span>`
     else if(r.status==='skipped')st='<span class="pill" style="background:rgba(245,158,11,.18);color:#fcd34d">skipped</span>'
     else if(r.status==='packing')st='<span class="pill live">● packing</span>'
-    h+=`<div class="task-item" style="align-items:center;gap:10px"><b style="min-width:26px">#${i+1}</b><div style="flex:0 0 auto;text-align:center;min-width:34px"><div style="font-size:10px;color:var(--muted)">SKU</div><div style="font-size:16px;font-weight:900;color:var(--accent);line-height:1">${r.sku||'–'}</div></div><b style="flex:1;min-width:0;font-size:14px">${esc(r.dish_name)}</b><span class="muted" style="font-size:12px">${r.planned_qty??'–'}</span>${st}</div>`
+    h+=`<div class="task-item" style="align-items:center;gap:10px"><b style="min-width:26px">#${i+1}</b><div style="flex:0 0 auto;text-align:center;min-width:34px"><div style="font-size:10px;color:var(--muted)">SKU</div><div style="font-size:16px;font-weight:900;color:var(--accent);line-height:1">${r.sku||'–'}</div></div><b style="flex:1;min-width:0;font-size:14px">${esc(r.dish_name)}</b><span class="muted" style="font-size:12px">${r.planned_qty??'–'}${packWs(r)?' <span style="color:#7dd3fc">('+packSplitTxt(r)+')</span>':''}</span>${st}</div>`
   })
   return h
 }
@@ -1027,7 +1041,7 @@ window.packPlanReport=async function(){
     const dateStr=new Date(packShift.shift_date+'T12:00:00').toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric'})
     doc.setFont('helvetica','normal');doc.setFontSize(9);doc.setTextColor(201,194,187);doc.text(dateStr,M,40)
     doc.setFont('helvetica','bold');doc.setFontSize(10);doc.setTextColor(251,250,248);doc.text(plan.length+' dishes · '+meals.toLocaleString()+' meals',W-M,24,{align:'right'})
-    doc.setFont('helvetica','normal');doc.setFontSize(9);doc.setTextColor(201,194,187);doc.text('Target '+packTarget+'/hr',W-M,40,{align:'right'})
+    doc.setFont('helvetica','normal');doc.setFontSize(9);doc.setTextColor(201,194,187);doc.text((packWsTotal()?(meals-packWsTotal()).toLocaleString()+' sleeved + '+packWsTotal().toLocaleString()+' unsleeved (wholesale) · ':'')+'Target '+packTarget+'/hr',W-M,40,{align:'right'})
   }
   header()
   const body=plan.map((r,i)=>{
@@ -1035,7 +1049,7 @@ window.packPlanReport=async function(){
     if(r.status==='done')st='done'+(packedPos[r.id]?' (packed #'+packedPos[r.id]+')':'')
     else if(r.status==='skipped')st='skipped'
     else if(r.status==='packing')st='packing now'
-    return [i+1,r.sku||'–',r.dish_name,r.planned_qty!=null?r.planned_qty:'–',started?st:'','']
+    return [i+1,r.sku||'–',r.dish_name+(packWs(r)?'   ['+packSplitTxt(r)+']':''),r.planned_qty!=null?r.planned_qty:'–',started?st:'','']
   })
   doc.autoTable({startY:76,margin:{left:M,right:M,top:76,bottom:36},theme:'plain',
     didDrawPage:d=>{if(d.pageNumber>1)header()},
