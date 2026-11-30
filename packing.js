@@ -1413,7 +1413,7 @@ window.packPrepSheetPDF=async function(){
   if(sh.error){alert(sh.error.message);return}
   let runs=[]
   if(sh.data){
-    const rr=await sb.from('sim_pack_runs').select('sku,dish_name,planned_qty,sort_order,planned_seq,status').eq('shift_id',sh.data.id)
+    const rr=await sb.from('sim_pack_runs').select('sku,dish_name,planned_qty,wholesale_qty,sort_order,planned_seq,status').eq('shift_id',sh.data.id)
     if(rr.error){alert(rr.error.message);return}
     runs=(rr.data||[]).filter(r=>r.status!=='skipped')
       .sort((a,b)=>((a.planned_seq!=null?a.planned_seq:a.sort_order)-(b.planned_seq!=null?b.planned_seq:b.sort_order)))
@@ -1435,8 +1435,12 @@ window.packPrepSheetPDF=async function(){
       else { if(!totals[key])totals[key]={name:c.name||'(unknown)',loc:loc,g:0,check:false}; totals[key].check=true }
       return {name:c.name||'(unknown component)',loc:loc,per:per,tot:tot}
     }).sort((a,b)=>(b.per||0)-(a.per||0))
-    dishBlocks.push({seq:i+1,sku:r.sku,dish:r.dish_name,qty:r.planned_qty,lines:lines})
+    const _ws=Math.max(0,Number(r.wholesale_qty)||0), _q=Number(r.planned_qty)||0
+    dishBlocks.push({seq:i+1,sku:r.sku,dish:r.dish_name,qty:r.planned_qty,ws:_ws,web:Math.max(0,_q-_ws),lines:lines})
   })
+  // Website (sleeved) + wholesale (unsleeved) = total. Shown per dish whenever the day has any wholesale.
+  const dayTot=dishBlocks.reduce((a,b)=>a+(Number(b.qty)||0),0), dayWs=dishBlocks.reduce((a,b)=>a+b.ws,0), dayWeb=dayTot-dayWs
+  const hasWs=dayWs>0
   const {jsPDF}=window.jspdf
   const doc=new jsPDF({unit:'pt',format:'a4'})
   const W=595.28,H=841.89,M=34
@@ -1447,20 +1451,39 @@ window.packPrepSheetPDF=async function(){
     doc.setFillColor.apply(doc,ORANGE);doc.rect(0,0,6,54,'F')
     doc.setFont('helvetica','bold');doc.setFontSize(15);doc.setTextColor(251,250,248);doc.text('LINE PREP - FRIDGE PULL LIST',M,24)
     doc.setFont('helvetica','normal');doc.setFontSize(9);doc.setTextColor(201,194,187);doc.text(dayLbl+(sub?('  -  '+sub):''),M,40)
-    doc.setFont('helvetica','bold');doc.setFontSize(10);doc.setTextColor(251,250,248);doc.text(runs.length+' dishes',W-M,24,{align:'right'})
+    doc.setFont('helvetica','bold');doc.setFontSize(10);doc.setTextColor(251,250,248);doc.text(runs.length+' dishes - '+dayTot.toLocaleString()+' meals',W-M,24,{align:'right'})
+    if(hasWs){doc.setFont('helvetica','normal');doc.setFontSize(9);doc.setTextColor(201,194,187);doc.text(dayWeb.toLocaleString()+' website + '+dayWs.toLocaleString()+' wholesale',W-M,40,{align:'right'})}
   }
   // ---- PAGE 1+: per-dish setup, IN PACK ORDER (the prep person works dish by dish) ----
   header('IN PACK ORDER - stage this on the line BEFORE each start')
   let y2=76
+  if(hasWs){
+    // Day reference box: this + this = that, and what it means for sleeving.
+    doc.setFillColor(255,255,255);doc.setDrawColor.apply(doc,INK);doc.setLineWidth(1);doc.rect(M,y2-6,W-2*M,58,'FD')
+    doc.setFont('helvetica','bold');doc.setFontSize(13);doc.setTextColor.apply(doc,INK)
+    doc.text(dayWeb.toLocaleString()+' WEBSITE  +  '+dayWs.toLocaleString()+' WHOLESALE  =  '+dayTot.toLocaleString()+' MEALS',M+10,y2+12)
+    doc.setFont('helvetica','bold');doc.setFontSize(9.5);doc.setTextColor.apply(doc,INK)
+    doc.text('SLEEVE '+dayWeb.toLocaleString()+' (website)   -   NO SLEEVE '+dayWs.toLocaleString()+' (wholesale, trays / boxes)',M+10,y2+28)
+    doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor.apply(doc,GREY)
+    doc.text('The split for each dish is on its line below. The full sleeving list is on the last page.',M+10,y2+42)
+    y2+=70
+  }
+  const bandH=hasWs?38:22
   dishBlocks.forEach(bk=>{
-    const need=30+bk.lines.length*16+18
+    const need=(bandH+8)+bk.lines.length*16+18
     if(y2+need>H-40){doc.addPage();header('PER DISH - continued');y2=76}
-    doc.setFillColor(250,238,230);doc.rect(M,y2-4,W-2*M,22,'F')
+    doc.setFillColor(250,238,230);doc.rect(M,y2-4,W-2*M,bandH,'F')
     doc.setFont('helvetica','bold');doc.setFontSize(11);doc.setTextColor.apply(doc,INK)
-    doc.text('#'+bk.seq+'  SKU '+(bk.sku||'-')+'  '+bk.dish,M+6,y2+11)
+    doc.text(doc.splitTextToSize('#'+bk.seq+'  SKU '+(bk.sku||'-')+'  '+bk.dish,W-2*M-110)[0],M+6,y2+11)
     doc.setTextColor.apply(doc,ORANGE)
     doc.text((bk.qty!=null?bk.qty+' MEALS':''),W-M-6,y2+11,{align:'right'})
-    y2+=26
+    if(hasWs&&bk.qty!=null){
+      doc.setFont('helvetica','normal');doc.setFontSize(9);doc.setTextColor.apply(doc,INK)
+      doc.text(bk.web+' website  +  '+bk.ws+' wholesale  =  '+bk.qty,M+6,y2+27)
+      doc.setFont('helvetica','bold');doc.setFontSize(9)
+      doc.text('SLEEVE '+bk.web+'   -   NO SLEEVE '+bk.ws,W-M-6,y2+27,{align:'right'})
+    }
+    y2+=bandH+4
     if(!bk.lines.length){
       doc.setFont('helvetica','normal');doc.setFontSize(9);doc.setTextColor.apply(doc,GREY)
       doc.text('No components on file - check with the lead.',M+6,y2+4); y2+=20
@@ -1480,6 +1503,23 @@ window.packPrepSheetPDF=async function(){
   // ---- LAST PAGES: day totals grouped by location (reference for bulk pulls) ----
   doc.addPage()
   header('REFERENCE - whole-day totals, one trip per location')
+  const _sleevePage=()=>{
+    // One page the sleeving station can work from without the tracker.
+    doc.addPage()
+    header('SLEEVING - website meals get a sleeve, wholesale meals do not')
+    doc.autoTable({startY:76,margin:{left:M,right:M,top:76,bottom:36},theme:'plain',
+      styles:{font:'helvetica',fontSize:9.5,cellPadding:{top:3,bottom:3,left:2,right:2},textColor:INK,lineColor:SOFT,lineWidth:{bottom:.5}},
+      headStyles:{fontSize:7,fontStyle:'bold',textColor:GREY,lineColor:INK,lineWidth:{bottom:1}},
+      footStyles:{fontSize:11,fontStyle:'bold',textColor:INK,lineColor:INK,lineWidth:{top:1}},
+      columnStyles:{0:{cellWidth:26,fontStyle:'bold'},1:{cellWidth:36,fontStyle:'bold'},3:{cellWidth:74,halign:'right',fontStyle:'bold'},4:{cellWidth:86,halign:'right',fontStyle:'bold'},5:{cellWidth:54,halign:'right'},6:{cellWidth:40,halign:'center'}},
+      didParseCell:dd=>{ if(dd.section!=='body'&&dd.column.index>=3&&dd.column.index<=5)dd.cell.styles.halign='right'; if(dd.section==='head'&&dd.column.index===6)dd.cell.styles.halign='center' },
+      head:[['#','SKU','DISH','SLEEVE\n(WEBSITE)','NO SLEEVE\n(WHOLESALE)','TOTAL','DONE']],
+      body:dishBlocks.map(b=>[b.seq,b.sku||'-',b.dish,b.web,b.ws||'-',b.qty!=null?b.qty:'-','']),
+      foot:[['','','DAY TOTAL',dayWeb.toLocaleString(),dayWs.toLocaleString(),dayTot.toLocaleString(),'']],
+      showFoot:'lastPage',
+      didDrawPage:dd=>{if(dd.pageNumber>1)header('SLEEVING - continued')},
+      didDrawCell:dd=>{ if(dd.section==='body'&&dd.column.index===6){doc.setDrawColor.apply(doc,GREY);doc.setLineWidth(.8);doc.rect(dd.cell.x+dd.cell.width/2-4.5,dd.cell.y+dd.cell.height/2-4.5,9,9)} }})
+  }
   const byLoc={}
   Object.values(totals).forEach(t=>{const k=t.loc||'(no location set)';(byLoc[k]=byLoc[k]||[]).push(t)})
   let y=76
@@ -1496,6 +1536,7 @@ window.packPrepSheetPDF=async function(){
       didDrawPage:dd=>{if(dd.pageNumber>1)header('REFERENCE TOTALS - continued')}})
     y=doc.lastAutoTable.finalY+18
   })
+  if(hasWs)_sleevePage()
   const n=doc.getNumberOfPages()
   for(let p=1;p<=n;p++){doc.setPage(p)
     doc.setDrawColor.apply(doc,LINE);doc.setLineWidth(.8);doc.line(M,H-28,W-M,H-28)
