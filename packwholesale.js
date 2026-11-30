@@ -15,6 +15,7 @@
 let pwOrders=[], pwReady=false, pwOpen=false, pwBusy=false
 let pwMenu=null, pwMenuDate=null, pwNames={clients:[],venues:[]}
 let pwDraft={client:'',venue:'',reference:'',note:'',filter:'',qty:{}}
+let pwPackDate=null   // when the viewed day has no pack list: the date that does (where orders belong)
 let pwSort='name'   // dish list order in the form: 'name' (A-Z) or 'sku' (numeric)
 
 window.pwLoad=async function(d){
@@ -22,6 +23,12 @@ window.pwLoad=async function(d){
     const q=await sb.from('sim_pack_wholesale_orders').select('*').eq('plan_date',d).is('cancelled_at',null).order('created_at')
     if(q.error){pwReady=false;pwOrders=[];return}
     pwReady=true; pwOrders=q.data||[]
+    pwPackDate=null
+    if(!packRuns.length){
+      // Orders belong on the pack-list date, not on a production day. Find it to point there.
+      const n=await sb.from('sim_pack_shifts').select('shift_date').gt('shift_date',d).not('locked_at','is',null).order('shift_date').limit(1)
+      pwPackDate=(n.data&&n.data[0]&&n.data[0].shift_date)||(packNextStaged&&packNextStaged.date)||null
+    }
   }catch(e){pwReady=false;pwOrders=[]}
 }
 
@@ -31,6 +38,8 @@ function _pwCanEdit(){
   const d=_pwDate(), today=new Date().toISOString().slice(0,10)
   return !!d && d>=today && typeof isManagerUp==='function' && isManagerUp()
 }
+// Adding needs a pack list on the viewed day; removing a misplaced order does not.
+function _pwCanAdd(){return _pwCanEdit()&&packRuns.length>0}
 function _pwDraftTotals(){
   let dishes=0, meals=0
   Object.keys(pwDraft.qty).forEach(k=>{const n=Number(pwDraft.qty[k])||0; if(n>0){dishes++;meals+=n}})
@@ -48,8 +57,17 @@ window.pwCard=function(){
 
   let h=`<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
     <h2 style="margin:0">Wholesale orders <span class="muted" style="font-size:12px;font-weight:400">· unsleeved · added on top of the website</span></h2>
-    ${canEdit&&!pwOpen?`<button class="ghost sm" onclick="pwOpenForm()">+ Add wholesale order</button>`:''}
+    ${_pwCanAdd()&&!pwOpen?`<button class="ghost sm" onclick="pwOpenForm()">+ Add wholesale order</button>`:''}
   </div>`
+  if(!packRuns.length){
+    h+=`<div style="margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.4);font-size:13px">
+      <b style="color:#fcd34d">This day has no pack list, so wholesale orders are not added or shown here.</b>
+      <span class="muted">They live on the pack-list date${pwPackDate?' — '+esc(_pwDateLabel(pwPackDate)):''}.</span>
+      ${pwPackDate&&typeof packViewHistory==='function'?`<div style="margin-top:8px"><button class="green sm" onclick="packViewHistory('${pwPackDate}')">Open ${esc(_pwDateLabel(pwPackDate))} →</button></div>`:''}
+    </div>`
+    if(!groups.length){h+='</div>';return h}
+    h+=`<p style="color:#fca5a5;font-size:13px;margin:10px 0 0">⚠ The order below was entered on this day by mistake. Remove it and add it on the pack-list date instead.</p>`
+  }
 
   if(!groups.length){
     h+=`<p class="muted" style="margin:8px 0 0">No wholesale orders on this day's plan.</p>`
@@ -69,7 +87,7 @@ window.pwCard=function(){
     })
   }
 
-  if(pwOpen&&canEdit) h+=_pwForm(d)
+  if(pwOpen&&_pwCanAdd()) h+=_pwForm(d)
   h+='</div>'
   return h
 }
@@ -159,7 +177,7 @@ window.pwFilterRows=function(v){
   document.querySelectorAll('#pwRows .pw-row').forEach(r=>{r.style.display=(!f||r.getAttribute('data-hay').indexOf(f)>=0)?'flex':'none'})
 }
 window.pwOpenForm=async function(){
-  if(!_pwCanEdit())return
+  if(!_pwCanAdd())return
   pwOpen=true
   const d=_pwDate()
   renderPacking()
