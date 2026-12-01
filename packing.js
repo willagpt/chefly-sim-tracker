@@ -290,7 +290,7 @@ function renderPacking(){
     if(viewing&&!packPrep){
       if(pending.length){ html+=`<p class="muted" style="margin:16px 0 4px">Never started</p>`; pending.forEach(r=>{ html+=packHistRow(r) }) }
     } else {
-      html+=`<p class="muted" style="margin:16px 0 4px">Still to pack — drag ⠿ to reorder.</p><div id="packDishList">`
+      html+=`<p class="muted" style="margin:16px 0 4px">Still to pack — drag a dish up or down to reorder (on a phone or tablet, drag it by the ⠿ handle).</p><div id="packDishList">`
       if(pending.length){ pending.forEach(r=>{ html+=packRunRow(r) }) }
       else { html+=`<p class="muted">Nothing left in the queue — every dish has been started. 🎉</p>` }
       html+='</div>'
@@ -415,13 +415,13 @@ function packRunRow(r){
   const photos=r.notes_photos||[]
   const photoLink=`<a class="link" style="font-size:12px" onclick="packAddPhoto('${r.id}')">📷 ${photos.length?'Photo ('+photos.length+')':'Photo'}</a>`
   const photoStrip=photoThumbs(photos,48)
-  const handle=r.status==='pending'?`<span class="drag-h" style="cursor:grab;touch-action:none;user-select:none;padding:2px 4px;font-size:18px;color:var(--muted)">⠿</span>`:''
+  const handle=r.status==='pending'?`<span class="drag-h" title="Drag to reorder" style="cursor:grab;touch-action:none;user-select:none;padding:8px 8px;margin:-6px -4px;font-size:20px;color:var(--muted)">⠿</span>`:''
   const skuBlock=`<div style="flex:0 0 auto;text-align:center;min-width:38px"><div style="font-size:10px;color:var(--muted)">SKU</div><div style="font-size:20px;font-weight:900;color:var(--accent);line-height:1">${r.sku||'–'}</div></div>`
   const planBlock=`<div style="flex:0 0 auto;text-align:center;min-width:42px"><div style="font-size:20px;font-weight:900;line-height:1">${r.planned_qty??'–'}</div><div style="font-size:10px;color:var(--muted)">PLAN</div></div>`
   const notesLine=r.notes?`<div style="color:#fcd34d;font-size:12px;margin-top:2px">📝 ${esc(r.notes)}</div>`:''
   const _comp=packCompCount(r.sku)
   const compChip=` · <a class="link" style="font-size:13px" onclick="packSetComponents('${r.sku}')">🧩 ${_comp!=null?_comp+' comp':'set comp'}</a>`
-  return `<div class="task-item" data-runid="${r.id}" data-pending="${r.status==='pending'?'1':'0'}" style="flex-direction:column;align-items:stretch;gap:6px">
+  return `<div class="task-item" data-runid="${r.id}" data-pending="${r.status==='pending'?'1':'0'}" style="flex-direction:column;align-items:stretch;gap:6px${r.status==='pending'?';cursor:grab':''}">
     <div style="display:flex;align-items:center;gap:10px">${handle}${skuBlock}<b style="flex:1;min-width:0;font-size:15px">${esc(r.dish_name)}</b>${planBlock}</div>
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span style="font-size:13px">${pill}${r.status==='pending'?packReadyBadge(r.sku):''}${co}${compChip}</span><span style="flex-shrink:0;display:flex;gap:12px;align-items:center">${photoLink}${noteLink}${act}</span></div>
     ${packSplitHtml(r)}
@@ -519,27 +519,75 @@ function packTick(){
     }
   }
 }
+/* Reorder the "still to pack" list by dragging.
+   - Mouse / trackpad (desktop): drag a dish from anywhere on its row. The ⠿ handle alone was
+     an 18px target that is easy to miss with a mouse, so on a computer it looked like
+     reordering did not work. Buttons and links on the row still click normally: a drag
+     only begins after the pointer has moved a few pixels.
+   - Touch (phone / tablet): drag by the ⠿ handle only, so the list still scrolls with a finger.
+   - Near the top or bottom edge of the window the page scrolls by itself, so a dish can
+     be taken from the bottom of a long list to the top in one go. */
 function packAttachDnD(){
-  const list=$('packDishList'); if(!list)return
-  list.querySelectorAll('.drag-h').forEach(h=>{
-    h.addEventListener('pointerdown',e=>{
-      const dragEl=h.closest('[data-runid]'); if(!dragEl)return
-      e.preventDefault(); packDragging=true; dragEl.style.opacity='0.5'
-      const move=(ev)=>{
-        const targets=[...list.querySelectorAll('[data-runid][data-pending="1"]')].filter(r=>r!==dragEl)
-        let placed=false
-        for(const r of targets){ const rect=r.getBoundingClientRect(); if(ev.clientY < rect.top+rect.height/2){ list.insertBefore(dragEl,r); placed=true; break } }
-        if(!placed && targets.length){ const last=targets[targets.length-1]; list.insertBefore(dragEl,last.nextSibling) }
-      }
-      const up=async()=>{
-        document.removeEventListener('pointermove',move); document.removeEventListener('pointerup',up)
-        dragEl.style.opacity=''; packDragging=false
-        const orderIds=[...list.querySelectorAll('[data-runid]')].map(r=>r.dataset.runid)
-        await packPersistOrder(orderIds)
-      }
-      document.addEventListener('pointermove',move)
-      document.addEventListener('pointerup',up)
-    })
+  const list=$('packDishList'); if(!list||list.dataset.dnd)return
+  list.dataset.dnd='1'
+  const rowsOf=()=>[...list.querySelectorAll('[data-runid][data-pending="1"]')]
+  list.addEventListener('pointerdown',e=>{
+    if(e.button!=null&&e.button!==0)return
+    const dragEl=e.target.closest('[data-runid][data-pending="1"]'); if(!dragEl||!list.contains(dragEl))return
+    const onHandle=!!e.target.closest('.drag-h')
+    const touch=e.pointerType==='touch'
+    if(touch&&!onHandle)return
+    if(!onHandle&&e.target.closest('a,button,input,select,textarea,img,label'))return
+    const startX=e.clientX, startY=e.clientY, before=rowsOf().map(r=>r.dataset.runid).join(',')
+    let active=false, lastY=startY, raf=null
+    if(onHandle)e.preventDefault()
+    const place=()=>{
+      const targets=rowsOf().filter(r=>r!==dragEl)
+      for(const r of targets){ const rect=r.getBoundingClientRect(); if(lastY < rect.top+rect.height/2){ if(r.previousElementSibling!==dragEl)list.insertBefore(dragEl,r); return } }
+      if(targets.length){ const last=targets[targets.length-1]; if(last.nextElementSibling!==dragEl)list.insertBefore(dragEl,last.nextSibling) }
+    }
+    const scrollLoop=()=>{
+      raf=null; if(!active)return
+      const edge=90, h=window.innerHeight; let dy=0
+      if(lastY<edge) dy=-Math.ceil((edge-lastY)/4)-4
+      else if(lastY>h-edge) dy=Math.ceil((lastY-(h-edge))/4)+4
+      if(dy){ const y0=window.scrollY; window.scrollBy(0,dy); if(window.scrollY!==y0)place() }
+      raf=requestAnimationFrame(scrollLoop)
+    }
+    const begin=()=>{
+      active=true; packDragging=true
+      dragEl.style.opacity='0.55'; dragEl.style.outline='2px solid var(--accent)'
+      document.body.style.userSelect='none'; document.body.style.cursor='grabbing'
+      try{const sel=window.getSelection&&window.getSelection(); if(sel&&sel.removeAllRanges)sel.removeAllRanges()}catch(_){}
+      raf=requestAnimationFrame(scrollLoop)
+    }
+    const move=ev=>{
+      lastY=ev.clientY
+      if(!active){ if(Math.abs(ev.clientY-startY)<6&&Math.abs(ev.clientX-startX)<6)return; begin() }
+      ev.preventDefault(); place()
+    }
+    const block=ev=>{ ev.preventDefault() }
+    const finish=async(commit)=>{
+      document.removeEventListener('pointermove',move); document.removeEventListener('pointerup',up); document.removeEventListener('pointercancel',cancel)
+      document.removeEventListener('selectstart',block); document.removeEventListener('dragstart',block)
+      if(raf){cancelAnimationFrame(raf);raf=null}
+      if(!active)return
+      active=false
+      dragEl.style.opacity=''; dragEl.style.outline=''
+      document.body.style.userSelect=''; document.body.style.cursor=''
+      // The click that ends a mouse drag must not press a button it happens to land on.
+      const eat=ev=>{ev.stopPropagation();ev.preventDefault()}
+      document.addEventListener('click',eat,true); setTimeout(()=>document.removeEventListener('click',eat,true),0)
+      packDragging=false
+      const orderIds=[...list.querySelectorAll('[data-runid]')].map(r=>r.dataset.runid)
+      if(!commit||rowsOf().map(r=>r.dataset.runid).join(',')===before){ if(!commit)renderPacking(); return }
+      await packPersistOrder(orderIds)
+    }
+    const up=()=>finish(true), cancel=()=>finish(false)
+    document.addEventListener('pointermove',move,{passive:false})
+    document.addEventListener('pointerup',up); document.addEventListener('pointercancel',cancel)
+    document.addEventListener('selectstart',block); document.addEventListener('dragstart',block)
+    if(onHandle)begin()
   })
 }
 async function packPersistOrder(orderIds){
